@@ -77,7 +77,9 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     ivshmem_shm_t *shm = (ivshmem_shm_t *)ptr;
-    init_shm(shm);
+    if (strcmp(mode, "corrupt") != 0) {
+        init_shm(shm);
+    }
 
     if (strcmp(mode, "demo") == 0) {
         for (uint32_t i = 1; i <= count; i++) {
@@ -155,8 +157,34 @@ int main(int argc, char **argv) {
         printf("[linux_host] RTT samples=%u p50=%.2fus p99=%.2fus max=%.2fus\n",
                count, p50_us, p99_us, max_us);
         free(samples);
+    } else if (strcmp(mode, "planner") == 0) {
+        /* Stream 100 Hz planner commands for count*10ms */
+        for (uint32_t i = 1; i <= count; i++) {
+            ivshmem_msg_t m;
+            memset(&m, 0, sizeof(m));
+            m.seq = i;
+            m.kind = 4; /* PLANNER_CMD */
+            int plen = snprintf((char *)m.data, IVSHMEM_PAYLOAD_MAX,
+                                "dist=%u;v_cms=150", 180 + (i % 60));
+            m.len = (plen > 0) ? (uint32_t)plen : 0;
+            m.crc = ivshmem_crc32_lite(&m);
+            push_l2q(shm, &m);
+            usleep(10000); /* 100 Hz */
+        }
+        printf("[linux_host] planner streamed %u frames (100 Hz)\n", count);
+    } else if (strcmp(mode, "corrupt") == 0) {
+        /* Inject a deliberate bad-CRC frame without resetting ring */
+        ivshmem_msg_t m;
+        memset(&m, 0, sizeof(m));
+        m.seq = 9999;
+        m.kind = 4;
+        int plen = snprintf((char *)m.data, IVSHMEM_PAYLOAD_MAX, "dist=200;v_cms=150");
+        m.len = (plen > 0) ? (uint32_t)plen : 0;
+        m.crc = 0xDEADBEEFu; /* Deliberately corrupt CRC */
+        push_l2q(shm, &m);
+        printf("[linux_host] injected 1 bad-CRC frame\n");
     } else {
-        fprintf(stderr, "Usage: %s <demo|blast|rtt> [count]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <demo|blast|rtt|planner|corrupt> [count]\n", argv[0]);
         munmap(ptr, 1024 * 1024);
         close(fd);
         return EXIT_FAILURE;

@@ -13,7 +13,7 @@ pass() { echo "[PASS] $*"; PASS=$((PASS + 1)); }
 fail() { echo "[FAIL] $*" >&2; FAIL=$((FAIL + 1)); }
 
 echo "=== 1. Repository & Devpost Hygiene ==="
-for f in LICENSE Makefile README.md CODELAB.md include/ivshmem_ring.h qnx/ivshmem_drv.c qnx/ivshmem_client.c linux/ivshmem_host.c scripts/run_demo.sh scripts/audit.sh; do
+for f in LICENSE Makefile README.md CODELAB.md include/ivshmem_ring.h qnx/ivshmem_drv.c qnx/ivshmem_client.c qnx/ivshmem_safety.c linux/ivshmem_host.c scripts/run_demo.sh scripts/audit.sh; do
     [ -f "$f" ] && pass "Found required file: $f" || fail "Missing required file: $f"
 done
 
@@ -34,10 +34,10 @@ echo "=== 4. Live QNX 8.0 QEMU + Linux Shared-Memory Audit ==="
 [ -e /dev/shm/qnx_ivshmem ] && pass "Found /dev/shm/qnx_ivshmem on Linux host" || { fail "Missing /dev/shm/qnx_ivshmem (boot QEMU with ivshmem-plain)"; exit 1; }
 ssh $SSH_OPTS "root@${QNX_IP}" "uname -a" >/dev/null 2>&1 && pass "Connected to QNX 8.0 target" || { fail "Cannot reach QNX target"; exit 1; }
 
-ssh $SSH_OPTS "root@${QNX_IP}" "slay -f -s KILL ivshmem_drv ivshmem_client 2>/dev/null || true; rm -f /tmp/ivshmem_drv /tmp/ivshmem_client /tmp/ivshmem_audit.kev"
+ssh $SSH_OPTS "root@${QNX_IP}" "slay -f -s KILL ivshmem_drv ivshmem_client ivshmem_safety 2>/dev/null || true; rm -f /tmp/ivshmem_drv /tmp/ivshmem_client /tmp/ivshmem_safety /tmp/ivshmem_audit.kev"
 scp -P "${QNX_PORT}" -i "${QNX_KEY}" -o StrictHostKeyChecking=no \
-    build/qnx/ivshmem_drv build/qnx/ivshmem_client "root@${QNX_IP}:/tmp/" >/dev/null
-pass "Deployed QNX driver and client to /tmp/"
+    build/qnx/ivshmem_drv build/qnx/ivshmem_client build/qnx/ivshmem_safety "root@${QNX_IP}:/tmp/" >/dev/null
+pass "Deployed QNX driver, client, and safety supervisor to /tmp/"
 
 ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_drv </dev/null >/tmp/ivshmem_drv.log 2>&1 &"
 sleep 1
@@ -67,7 +67,26 @@ RTT_OUT=$(./build/linux/ivshmem_host rtt 10000)
 echo "$RTT_OUT"
 echo "$RTT_OUT" | grep -q "samples=10000" && pass "10,000-sample RTT latency benchmark passed" || fail "RTT benchmark failed"
 
-echo "--- Test D: QNX 8.0 tracelogger kernel trace capture ---"
+echo "--- Test D: Mixed-Criticality Fault Isolation (Linux SIGSTOP + Bad CRC -> QNX SAFE_STOP) ---"
+ssh $SSH_OPTS "root@${QNX_IP}" "echo mode=resmgr > /dev/ivshmem0_ctl"
+./build/linux/ivshmem_host planner 80 </dev/null >/tmp/audit_planner.log 2>&1 &
+PLANNER_PID=$!
+ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_safety 1400 </dev/null >/tmp/audit_safety.log 2>&1 &"
+sleep 0.25
+kill -STOP "$PLANNER_PID"
+sleep 0.20
+kill -CONT "$PLANNER_PID"
+sleep 0.25
+./build/linux/ivshmem_host corrupt >/dev/null
+wait "$PLANNER_PID" || true
+sleep 0.6
+SAFETY_LOG=$(ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/audit_safety.log")
+echo "$SAFETY_LOG"
+echo "$SAFETY_LOG" | grep -q "LINUX_HEARTBEAT_TIMEOUT" && pass "QNX detected Linux SIGSTOP heartbeat timeout" || fail "Heartbeat timeout detection failed"
+echo "$SAFETY_LOG" | grep -q "REJECT_BAD_CRC" && pass "QNX rejected corrupt CRC frame" || fail "Corrupt CRC rejection failed"
+echo "$SAFETY_LOG" | grep -q "RECOVERED" && pass "QNX recovered to CRUISE after Linux SIGCONT" || fail "Recovery check failed"
+
+echo "--- Test E: QNX 8.0 tracelogger kernel trace capture ---"
 ssh $SSH_OPTS "root@${QNX_IP}" "echo mode=resmgr > /dev/ivshmem0_ctl && tracelogger -n 1 -f /tmp/ivshmem_audit.kev && (slay -f ivshmem_drv || true)"
 scp -P "${QNX_PORT}" -i "${QNX_KEY}" -o StrictHostKeyChecking=no "root@${QNX_IP}:/tmp/ivshmem_audit.kev" /tmp/ivshmem_audit.kev >/dev/null
 EV_COUNT=$(traceprinter -f /tmp/ivshmem_audit.kev -n | wc -l)

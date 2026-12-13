@@ -6,13 +6,13 @@ QNX_PORT="${QNX_PORT:-2222}"
 QNX_KEY="${QNX_KEY:-/root/.ssh/id_ed25519}"
 SSH_OPTS="-p ${QNX_PORT} -i ${QNX_KEY} -o StrictHostKeyChecking=no"
 
-echo "=== 1. Building QNX 8.0 Driver + Linux Host Bridge ==="
+echo "=== 1. Building QNX 8.0 Driver, Safety Supervisor & Linux Host ==="
 make
 
 echo "=== 2. Deploying to QNX 8.0 QEMU (${QNX_IP}:${QNX_PORT}) ==="
-ssh $SSH_OPTS "root@${QNX_IP}" "slay -f -s KILL ivshmem_drv ivshmem_client 2>/dev/null || true; rm -f /tmp/ivshmem_drv /tmp/ivshmem_client"
+ssh $SSH_OPTS "root@${QNX_IP}" "slay -f -s KILL ivshmem_drv ivshmem_client ivshmem_safety 2>/dev/null || true; rm -f /tmp/ivshmem_drv /tmp/ivshmem_client /tmp/ivshmem_safety"
 scp -P "${QNX_PORT}" -i "${QNX_KEY}" -o StrictHostKeyChecking=no \
-    build/qnx/ivshmem_drv build/qnx/ivshmem_client "root@${QNX_IP}:/tmp/"
+    build/qnx/ivshmem_drv build/qnx/ivshmem_client build/qnx/ivshmem_safety "root@${QNX_IP}:/tmp/"
 
 ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_drv </dev/null >/tmp/ivshmem_drv.log 2>&1 &"
 sleep 1
@@ -20,12 +20,22 @@ sleep 1
 echo "=== 3. QNX PCI BAR2 Discovery & Driver Status ==="
 ssh $SSH_OPTS "root@${QNX_IP}" "cat /dev/ivshmem0_ctl"
 
-echo "=== 4. POSIX /dev/ivshmem0 Bidirectional Demo (Linux <-> QNX Client) ==="
-ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_client 5 </dev/null >/tmp/ivshmem_cli.log 2>&1 &"
-sleep 0.2
-./build/linux/ivshmem_host demo 5
-sleep 0.2
-ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/ivshmem_cli.log"
+echo "=== 4. Mixed-Criticality Demo: Linux Freeze (SIGSTOP) + Bad CRC -> QNX SAFE_STOP ==="
+./build/linux/ivshmem_host planner 120 </dev/null >/tmp/planner.log 2>&1 &
+PLANNER_PID=$!
+ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_safety 1800 </dev/null >/tmp/qnx_safety.log 2>&1 &"
+sleep 0.35
+echo "-> Freezing Linux planner with SIGSTOP for 250ms..."
+kill -STOP "$PLANNER_PID"
+sleep 0.25
+echo "-> Resuming Linux planner with SIGCONT..."
+kill -CONT "$PLANNER_PID"
+sleep 0.35
+echo "-> Injecting 1 corrupt-CRC frame from Linux..."
+./build/linux/ivshmem_host corrupt
+wait "$PLANNER_PID" || true
+sleep 0.8
+ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/qnx_safety.log"
 
 echo "=== 5. Zero-Copy Throughput Stress Test (100,000 msgs Linux -> QNX) ==="
 ssh $SSH_OPTS "root@${QNX_IP}" "echo reset_stats > /dev/ivshmem0_ctl && echo mode=sink > /dev/ivshmem0_ctl"
@@ -37,4 +47,4 @@ ssh $SSH_OPTS "root@${QNX_IP}" "echo reset_stats > /dev/ivshmem0_ctl && echo mod
 ./build/linux/ivshmem_host rtt 10000
 
 echo "=== 7. Clean Shutdown ==="
-ssh $SSH_OPTS "root@${QNX_IP}" "slay -f ivshmem_drv; sleep 0.5; cat /tmp/ivshmem_drv.log"
+ssh $SSH_OPTS "root@${QNX_IP}" "slay -f ivshmem_drv || true; sleep 0.3; cat /tmp/ivshmem_drv.log"

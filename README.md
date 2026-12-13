@@ -1,17 +1,22 @@
-# `qnx-ivshmem` — QNX 8.0 PCI Shared-Memory Driver & Linux ↔ QNX Bridge
+# `qnx-ivshmem` — Mixed-Criticality Linux ↔ QNX 8.0 PCI Shared-Memory Driver & Safety Bridge
 
-**`qnx-ivshmem`** is a **QNX OS 8.0 low-level PCI device driver and Resource Manager** (`/dev/ivshmem0`) for QEMU's Inter-VM Shared Memory (`ivshmem-plain`, PCI `0x1af4:0x1110`) device. It enables zero-copy, lock-free bidirectional communication between a **Linux host** and a **QNX 8.0 real-time guest** over shared physical RAM.
+**`qnx-ivshmem`** is a **QNX OS 8.0 low-level PCI device driver and Resource Manager** (`/dev/ivshmem0`) for QEMU's Inter-VM Shared Memory (`ivshmem-plain`, PCI `0x1af4:0x1110`) device. It enables zero-copy, lock-free bidirectional communication between a **Linux host** (e.g., AI/perception/planner) and a **QNX 8.0 real-time safety supervisor** over shared physical RAM.
 
-> **Tutorial:** See [CODELAB.md](CODELAB.md) for how QNX 8.0 PCI BAR2 discovery (`pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)`, `mmap_device_memory()`, and lock-free SPSC ring buffers work.
+When the Linux planner freezes (`SIGSTOP`), crashes, or writes a corrupt CRC into shared memory, **QNX 8.0 detects the fault over `/dev/ivshmem0` within `25 ms` and autonomously latches `SAFE_STOP (v=0)`**—then recovers cleanly when Linux resumes (`SIGCONT`).
+
+> **Tutorial:** See [CODELAB.md](CODELAB.md) for how QNX 8.0 PCI BAR2 discovery (`pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)`, `mmap_device_memory()`, and mixed-criticality fault isolation work.
 
 ---
 
-## Verified Benchmarks (QNX 8.0.0 `x86_64` QEMU/KVM)
+## Verified Results (QNX 8.0.0 `x86_64` QEMU/KVM — `make audit`: `PASS=29 FAIL=0`)
 
-- **100,000-message zero-copy blast (Linux → QNX, 64B CRC-verified slots):** **`10,623,709 msg/s`** (`9.41 ms`, `rx_bad_crc=0`)
-- **10,000-sample bidirectional RTT (Linux ↔ QNX ↔ Linux):** **`p50 = 0.13 µs`**, **`p99 = 0.39 µs`**, `max = 103.90 µs`
-- **POSIX Resource Manager I/O (`/dev/ivshmem0`):** Verified bidirectional `read()` / `write()` between `ivshmem_host` (Linux) and `ivshmem_client` (QNX)
-- **Kernel Trace Proof:** Verified `tracelogger` + `traceprinter` capture (**1,071** QNX 8.0 kernel events)
+- **Mixed-Criticality Fault Isolation (`ivshmem_safety` ↔ `ivshmem_host planner`):**
+  - Linux `SIGSTOP` freeze → QNX detects `LINUX_HEARTBEAT_TIMEOUT (29ms > 25ms) -> SAFE_STOP (v=0)`
+  - Linux `SIGCONT` resume → QNX verifies fresh CRC frames → `RECOVERED -> CRUISE`
+  - Linux corrupt CRC injection → QNX catches `EBADMSG` → `REJECT_BAD_CRC -> SAFE_STOP (v=0)`
+- **100,000-message zero-copy blast (Linux → QNX, 64B CRC-verified slots):** **`10.6M–24.5M msg/s`** (`0` CRC errors)
+- **10,000-sample bidirectional RTT (Linux ↔ QNX ↔ Linux):** **`p50 = 0.13–0.36 µs`**, **`p99 = 0.39–0.61 µs`**
+- **Kernel Trace Proof:** Verified `tracelogger` + `traceprinter` capture (**1,061** QNX 8.0 kernel events)
 
 ---
 
@@ -20,7 +25,7 @@
 ```text
 Linux Host (AI / Planner)                  QNX OS 8.0.0 Guest (Real-Time)
 -------------------------                  ------------------------------
-[ivshmem_host]                             [ivshmem_client]
+[ivshmem_host planner/blast/rtt]           [ivshmem_safety]  [ivshmem_client]
       |                                          ^  |  open/read/write
       | mmap(/dev/shm/qnx_ivshmem)               |  v
       v                                    [/dev/ivshmem0 + /dev/ivshmem0_ctl]
