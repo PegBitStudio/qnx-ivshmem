@@ -1,0 +1,52 @@
+#ifndef IVSHMEM_RING_H
+#define IVSHMEM_RING_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define IVSHMEM_VENDOR_ID   0x1AF4u
+#define IVSHMEM_DEVICE_ID   0x1110u
+#define IVSHMEM_DEV_PATH    "/dev/ivshmem0"
+#define IVSHMEM_CTL_PATH    "/dev/ivshmem0_ctl"
+#define IVSHMEM_MAGIC       0x514E5838u /* "QNX8" */
+#define IVSHMEM_RING_CAP    4096u       /* Power of 2: 4096 * 64B = 256 KB per ring */
+#define IVSHMEM_PAYLOAD_MAX 48u
+
+typedef struct {
+    uint32_t seq;
+    uint32_t kind;      /* 1=TELEM, 2=ECHO_REQ, 3=ECHO_ACK */
+    uint32_t len;
+    uint32_t crc;
+    uint8_t  data[IVSHMEM_PAYLOAD_MAX];
+} ivshmem_msg_t;        /* 64 bytes */
+
+typedef struct {
+    volatile uint32_t head;
+    volatile uint32_t tail;
+    uint8_t _pad[56];
+    ivshmem_msg_t slots[IVSHMEM_RING_CAP];
+} ivshmem_spsc_t;
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile uint32_t qnx_ready;
+    volatile uint32_t linux_ready;
+    uint32_t ring_cap;
+    uint8_t _pad[48];
+    ivshmem_spsc_t l2q; /* Linux -> QNX */
+    ivshmem_spsc_t q2l; /* QNX -> Linux */
+} ivshmem_shm_t;        /* ~512 KB, fits comfortably in 1 MB BAR2 */
+
+static inline uint32_t ivshmem_crc32_lite(const ivshmem_msg_t *m) {
+    uint32_t h = 2166136261u;
+    h = (h ^ m->seq) * 16777619u;
+    h = (h ^ m->kind) * 16777619u;
+    h = (h ^ m->len) * 16777619u;
+    uint32_t n = (m->len <= IVSHMEM_PAYLOAD_MAX) ? m->len : IVSHMEM_PAYLOAD_MAX;
+    for (uint32_t i = 0; i < n; i++) {
+        h = (h ^ m->data[i]) * 16777619u;
+    }
+    return h;
+}
+
+#endif /* IVSHMEM_RING_H */

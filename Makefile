@@ -1,0 +1,32 @@
+QNX_CC = qcc
+QNX_CFLAGS = -Vgcc_ntox86_64 -Wall -Wextra -O2 -Iinclude
+HOST_CC = gcc
+HOST_CFLAGS = -Wall -Wextra -O2 -Iinclude
+
+QNX_BINS = build/qnx/ivshmem_drv build/qnx/ivshmem_client
+HOST_BINS = build/linux/ivshmem_host
+
+all: $(QNX_BINS) $(HOST_BINS)
+
+build/qnx:
+	mkdir -p build/qnx
+
+build/linux:
+	mkdir -p build/linux
+
+build/qnx/ivshmem_drv: qnx/ivshmem_drv.c include/ivshmem_ring.h | build/qnx
+	$(QNX_CC) $(QNX_CFLAGS) -o $@ $< -lpci
+
+build/qnx/ivshmem_client: qnx/ivshmem_client.c include/ivshmem_ring.h | build/qnx
+	$(QNX_CC) $(QNX_CFLAGS) -o $@ $<
+
+build/linux/ivshmem_host: linux/ivshmem_host.c include/ivshmem_ring.h | build/linux
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
+
+audit: all
+	bash scripts/audit.sh
+
+clean:
+	rm -rf build
+
+.PHONY: all audit clean
