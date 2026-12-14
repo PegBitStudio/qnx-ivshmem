@@ -38,15 +38,25 @@ typedef struct {
 } ivshmem_shm_t;        /* ~512 KB, fits comfortably in 1 MB BAR2 */
 
 static inline uint32_t ivshmem_crc32_lite(const ivshmem_msg_t *m) {
-    uint32_t h = 2166136261u;
-    h = (h ^ m->seq) * 16777619u;
-    h = (h ^ m->kind) * 16777619u;
-    h = (h ^ m->len) * 16777619u;
+    /* CRC-32/ISO-HDLC (poly 0xEDB88320, reflected), fields encoded little-endian. */
+    uint32_t crc = 0xFFFFFFFFu;
+    const uint32_t fields[3] = { m->seq, m->kind, m->len };
+    for (size_t f = 0; f < 3; f++) {
+        for (unsigned int b = 0; b < 4; b++) {
+            crc ^= (fields[f] >> (b * 8)) & 0xFFu;
+            for (unsigned int bit = 0; bit < 8; bit++) {
+                crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+            }
+        }
+    }
     uint32_t n = (m->len <= IVSHMEM_PAYLOAD_MAX) ? m->len : IVSHMEM_PAYLOAD_MAX;
     for (uint32_t i = 0; i < n; i++) {
-        h = (h ^ m->data[i]) * 16777619u;
+        crc ^= m->data[i];
+        for (unsigned int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+        }
     }
-    return h;
+    return ~crc;
 }
 
 typedef struct {

@@ -14,7 +14,7 @@
 Modern robotics and automotive systems pair a **Linux** domain (high-throughput AI/planning) with a **QNX** real-time domain (safety supervision, actuation). Passing telemetry over virtualized TCP/IP adds serialization and network-stack overhead. With QEMU's `ivshmem-plain` PCI device, Linux (`/dev/shm/qnx_ivshmem`) and QNX (`BAR2`) share a contiguous 1 MB region of physical RAM.
 
 Crucially, because QNX runs in its own OS domain:
-- If Linux **freezes** (`kill -STOP`), QNX's `SCHED_FIFO` supervisor detects the missed shared-memory heartbeat within `25 ms` and autonomously latches `SAFE_STOP (v=0)`.
+- If the simulated Linux planner process **freezes** (`kill -STOP`), the QNX supervisor checks a `25 ms` heartbeat threshold and enters the demo's `SAFE_STOP (v=0)` state. The QEMU/KVM audit observed the transition at about `29–30 ms`, including the 5 ms polling interval and scheduling. A fresh valid planner frame returns the demo to `CRUISE`. This demo has no physical actuator and makes no hardware safety guarantee.
 - If Linux writes a **corrupt CRC**, `ivshmem_drv` returns `EBADMSG` and `ivshmem_safety` rejects it without crashing.
 
 ---
@@ -47,6 +47,6 @@ make
 # 3. Run the mixed-criticality demo + throughput/RTT scorecard
 bash scripts/run_demo.sh
 
-# 4. Run the full 30+ check automated audit (including tracelogger)
+# 4. Run the 32-check automated audit (including tracelogger)
 make audit
 ```

@@ -2,21 +2,21 @@
 
 **`qnx-ivshmem`** is a **QNX OS 8.0 low-level PCI device driver and Resource Manager** (`/dev/ivshmem0`) for QEMU's Inter-VM Shared Memory (`ivshmem-plain`, PCI `0x1af4:0x1110`) device. It enables zero-copy, lock-free bidirectional communication between a **Linux host** (e.g., AI/perception/planner) and a **QNX 8.0 real-time safety supervisor** over shared physical RAM.
 
-When the Linux planner freezes (`SIGSTOP`), crashes, or writes a corrupt CRC into shared memory, **QNX 8.0 detects the fault over `/dev/ivshmem0` within `25 ms` and autonomously latches `SAFE_STOP (v=0)`**—then recovers cleanly when Linux resumes (`SIGCONT`).
+When the simulated Linux planner process freezes (`SIGSTOP`) or writes a corrupt CRC into shared memory, the QNX 8.0 supervisor enters a simulated `SAFE_STOP (v=0)` state. The watchdog threshold is `25 ms`; this QEMU/KVM run observed trips at `29–30 ms`, including the supervisor's 5 ms polling interval and scheduling. A fresh valid planner frame returns the demo to `CRUISE`. This is a prototype demonstration, not a hardware safety guarantee or an actuator controller.
 
 > **Tutorial:** See [CODELAB.md](CODELAB.md) for how QNX 8.0 PCI BAR2 discovery (`pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)`, `mmap_device_memory()`, and mixed-criticality fault isolation work.
 
 ---
 
-## Verified Results (QNX 8.0.0 `x86_64` QEMU/KVM — `make audit`: `PASS=29 FAIL=0`)
+## Verified Results (QNX 8.0.0 `x86_64` QEMU/KVM — `make audit`: `PASS=32 FAIL=0`)
 
-- **Mixed-Criticality Fault Isolation (`ivshmem_safety` ↔ `ivshmem_host planner`):**
-  - Linux `SIGSTOP` freeze → QNX detects `LINUX_HEARTBEAT_TIMEOUT (29ms > 25ms) -> SAFE_STOP (v=0)`
+- **Mixed-Criticality Fault Isolation Demo** (`ivshmem_safety` ↔ simulated `ivshmem_host planner`):
+  - Planner process `SIGSTOP` → QNX observes heartbeat age `29–30ms` against its `25ms` threshold and enters `SAFE_STOP (v=0)`
   - Linux `SIGCONT` resume → QNX verifies fresh CRC frames → `RECOVERED -> CRUISE`
   - Linux corrupt CRC injection → QNX catches `EBADMSG` → `REJECT_BAD_CRC -> SAFE_STOP (v=0)`
-- **100,000-message zero-copy blast (Linux → QNX, 64B CRC-verified slots):** **`10.6M–24.5M msg/s`** (`0` CRC errors)
-- **10,000-sample bidirectional RTT (Linux ↔ QNX ↔ Linux):** **`p50 = 0.13–0.36 µs`**, **`p99 = 0.39–0.61 µs`**
-- **Kernel Trace Proof:** Verified `tracelogger` + `traceprinter` capture (**1,061** QNX 8.0 kernel events)
+- **100,000-message zero-copy blast (Linux → QNX, 64B CRC-32-verified slots):** latest run observed **`4.20M msg/s`** (`0` CRC errors)
+- **10,000-sample bidirectional RTT (Linux ↔ QNX ↔ Linux):** latest run observed **`p50 = 0.60 µs`**, **`p99 = 1.08 µs`**, **`max = 98.70 µs`**
+- **Kernel Trace Capture:** `tracelogger` + `traceprinter` decoded **1,394** QNX 8.0 kernel events in the latest run
 
 ---
 

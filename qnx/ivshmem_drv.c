@@ -68,7 +68,7 @@ static void *worker_thread(void *arg) {
         __sync_synchronize();
         g_shm->l2q.tail = t + 1u;
 
-        if (ivshmem_crc32_lite(&msg) != msg.crc) {
+        if (msg.len > IVSHMEM_PAYLOAD_MAX || ivshmem_crc32_lite(&msg) != msg.crc) {
             g_rx_bad_crc++;
             continue;
         }
@@ -116,7 +116,7 @@ static int dev_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     __sync_synchronize();
     g_shm->l2q.tail = t + 1u;
 
-    if (ivshmem_crc32_lite(&pkt) != pkt.crc) {
+    if (pkt.len > IVSHMEM_PAYLOAD_MAX || ivshmem_crc32_lite(&pkt) != pkt.crc) {
         g_rx_bad_crc++;
         return EBADMSG;
     }

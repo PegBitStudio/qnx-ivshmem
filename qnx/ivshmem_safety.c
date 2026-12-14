@@ -60,11 +60,21 @@ int main(int argc, char **argv) {
     sp.sched_priority = 20;
     if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
         perror("sched_setscheduler(SCHED_FIFO, 20)");
+        fprintf(stderr, "[qnx_safety] cannot verify real-time scheduling; refusing safety demo\n");
+        close(fd);
+        return EXIT_FAILURE;
+    }
+    int active_policy = sched_getscheduler(0);
+    if (active_policy != SCHED_FIFO) {
+        fprintf(stderr, "[qnx_safety] requested SCHED_FIFO but active policy=%d; refusing safety demo\n",
+                active_policy);
+        close(fd);
+        return EXIT_FAILURE;
     }
 
     ivshmem_stats_t st;
     if (devctl(fd, DCMD_IVSHMEM_GET_STATS, &st, sizeof(st), NULL) == 0) {
-        printf("[qnx_safety] devctl BAR2=0x%llx (%llu KB) SCHED_FIFO prio=%d\n",
+        printf("[qnx_safety] devctl BAR2=0x%llx (%llu KB) verified_policy=SCHED_FIFO prio=%d\n",
                (unsigned long long)st.bar2_addr,
                (unsigned long long)(st.bar2_size / 1024),
                sp.sched_priority);
