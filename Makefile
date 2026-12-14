@@ -1,7 +1,9 @@
 QNX_CC = qcc
-QNX_CFLAGS = -Vgcc_ntox86_64 -Wall -Wextra -O2 -Iinclude
+# DOORBELL=1 enables the optional ivshmem-doorbell interrupt path (needs ivshmem-server).
+DB_FLAGS = $(if $(DOORBELL),-DIVSHMEM_DOORBELL,)
+QNX_CFLAGS = -Vgcc_ntox86_64 -Wall -Wextra -O2 -Iinclude $(DB_FLAGS)
 HOST_CC = gcc
-HOST_CFLAGS = -Wall -Wextra -O2 -Iinclude
+HOST_CFLAGS = -Wall -Wextra -O2 -Iinclude $(DB_FLAGS)
 
 QNX_BINS = build/qnx/ivshmem_drv build/qnx/ivshmem_client build/qnx/ivshmem_safety
 HOST_BINS = build/linux/ivshmem_host

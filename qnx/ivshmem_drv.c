@@ -35,6 +35,16 @@ static volatile unsigned long g_rx_ok = 0;
 static volatile unsigned long g_rx_bad_crc = 0;
 static volatile unsigned long g_tx_ok = 0;
 
+#ifdef IVSHMEM_DOORBELL
+/* Optional: wake the worker from the ivshmem-doorbell interrupt instead of spinning forever. */
+#define SPIN_BEFORE_SLEEP 20000u
+#define DOORBELL_WAIT_NS  100000000ULL /* safety-net wake-up every 100 ms */
+static volatile uint32_t *g_regs = NULL;
+static void *g_regs_ptr = NULL;
+static int g_irq = -1;
+static int g_doorbell = 0;
+#endif
+
 static void handle_sig(int sig) {
     (void)sig;
     g_running = 0;
@@ -49,8 +59,39 @@ static const char *mode_str(drv_mode_t m) {
     }
 }
 
+#ifdef IVSHMEM_DOORBELL
+/* Returns after a doorbell, a timeout, or a signal. Must run on the thread that attached the IRQ. */
+static void doorbell_wait(int iid) {
+    uint64_t ns = DOORBELL_WAIT_NS;
+    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_INTR, NULL, &ns, NULL);
+    InterruptWait(0, NULL);
+    (void)g_regs[IVSHMEM_REG_INTRSTATUS / 4]; /* read-to-clear drops the INTx line */
+    InterruptUnmask(g_irq, iid);
+}
+#endif
+
 static void *worker_thread(void *arg) {
     (void)arg;
+#ifdef IVSHMEM_DOORBELL
+    int iid = -1;
+    unsigned int idle = 0;
+    if (g_doorbell) {
+        if (ThreadCtl(_NTO_TCTL_IO_PRIV, 0) == -1) {
+            perror("worker ThreadCtl");
+            g_doorbell = 0;
+        } else {
+            struct sigevent ev;
+            SIGEV_INTR_INIT(&ev);
+            iid = InterruptAttachEvent(g_irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
+            if (iid == -1) {
+                perror("InterruptAttachEvent");
+                g_doorbell = 0;
+            } else {
+                g_regs[IVSHMEM_REG_INTRMASK / 4] = 1u; /* enable vector 0 */
+            }
+        }
+    }
+#endif
     while (g_running) {
         drv_mode_t m = g_mode;
         if (m == DRV_MODE_RESMGR || g_shm == NULL || g_shm->magic != IVSHMEM_MAGIC) {
@@ -61,8 +102,22 @@ static void *worker_thread(void *arg) {
         uint32_t t = g_shm->l2q.tail;
         __sync_synchronize();
         if (h == t) {
+#ifdef IVSHMEM_DOORBELL
+            if (g_doorbell && ++idle > SPIN_BEFORE_SLEEP) {
+                g_shm->qnx_sleeping = 1;
+                __sync_synchronize();
+                if (g_shm->l2q.head == g_shm->l2q.tail) { /* re-check: avoid lost wake-up */
+                    doorbell_wait(iid);
+                }
+                g_shm->qnx_sleeping = 0;
+                idle = 0;
+            }
+#endif
             continue;
         }
+#ifdef IVSHMEM_DOORBELL
+        idle = 0;
+#endif
         uint32_t idx = t & (IVSHMEM_RING_CAP - 1u);
         ivshmem_msg_t msg = g_shm->l2q.slots[idx];
         __sync_synchronize();
@@ -304,7 +359,28 @@ int main(void) {
         return EXIT_FAILURE;
     }
     g_shm = (ivshmem_shm_t *)ptr;
+    /* Drop stale state from a previous run so no consumer reads old slots before Linux re-inits. */
+    g_shm->magic = 0;
+    g_shm->qnx_sleeping = 0;
     g_shm->qnx_ready = 1;
+
+#ifdef IVSHMEM_DOORBELL
+    for (int i = 0; i < nba; i++) {
+        if (ba[i].type == pci_asType_e_MEM && ba[i].size == IVSHMEM_REG_BAR_SIZE) {
+            g_regs_ptr = mmap_device_memory(NULL, IVSHMEM_REG_BAR_SIZE,
+                                            PROT_READ | PROT_WRITE | PROT_NOCACHE, MAP_SHARED, ba[i].addr);
+            if (g_regs_ptr != MAP_FAILED) g_regs = (volatile uint32_t *)g_regs_ptr;
+            break;
+        }
+    }
+    pci_irq_t irq[1];
+    int_t nirq = 1;
+    if (g_regs && pci_device_read_irq(g_pci_hdl, &nirq, irq) == PCI_ERR_OK && nirq >= 1) {
+        g_irq = (int)irq[0];
+        g_doorbell = 1;
+    }
+    fprintf(stderr, "[ivshmem_drv] doorbell %s (irq=%d)\n", g_doorbell ? "ENABLED" : "unavailable, polling", g_irq);
+#endif
     __sync_synchronize();
 
     dispatch_t *dpp = dispatch_create();

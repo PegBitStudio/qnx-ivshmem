@@ -73,5 +73,17 @@ make audit
 make test    # host-only CRC/layout unit test (no QNX needed; runs in CI)
 ```
 
+### Optional: doorbell interrupt (experimental)
+
+Default builds poll (lowest latency, but the QNX worker spins in `sink`/`echo` mode). With QEMU's `ivshmem-doorbell` device the worker spins briefly, then sleeps until Linux rings a doorbell (INTx, vector 0):
+
+```bash
+make clean && make DOORBELL=1
+DOORBELL=1 bash scripts/launch_qemu.sh          # starts ivshmem-server + QEMU
+IVSHMEM_SOCK=/tmp/ivshmem_socket ./build/linux/ivshmem_host rtt 10000
+```
+
+The driver prints `doorbell ENABLED` or falls back to polling; the host falls back to `/dev/shm` if the socket is not set. Not yet validated on hardware: compare RTT/blast numbers against the polling build before relying on it.
+
 ## License
 MIT — see [LICENSE](LICENSE).

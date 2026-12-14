@@ -32,7 +32,9 @@ typedef struct {
     volatile uint32_t qnx_ready;
     volatile uint32_t linux_ready;
     uint32_t ring_cap;
-    uint8_t _pad[48];
+    volatile uint32_t qnx_sleeping; /* 1 = QNX worker is blocked waiting for a doorbell */
+    uint32_t _reserved[3];
+    uint8_t _pad[32];
     ivshmem_spsc_t l2q; /* Linux -> QNX */
     ivshmem_spsc_t q2l; /* QNX -> Linux */
 } ivshmem_shm_t;        /* ~512 KB, fits comfortably in 1 MB BAR2 */
@@ -58,6 +60,13 @@ static inline uint32_t ivshmem_crc32_lite(const ivshmem_msg_t *m) {
     }
     return ~crc;
 }
+
+/* ivshmem-doorbell register BAR (BAR0, 256 B). Only present with -device ivshmem-doorbell. */
+#define IVSHMEM_REG_INTRMASK    0x00u
+#define IVSHMEM_REG_INTRSTATUS  0x04u  /* read-to-clear in INTx mode */
+#define IVSHMEM_REG_IVPOSITION  0x08u
+#define IVSHMEM_REG_DOORBELL    0x0Cu
+#define IVSHMEM_REG_BAR_SIZE    256u
 
 typedef struct {
     uint32_t bdf;

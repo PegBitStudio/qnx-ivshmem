@@ -3,6 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifdef IVSHMEM_DOORBELL
+#include <poll.h>
+#include <stdint.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,6 +37,70 @@ static void init_shm(ivshmem_shm_t *shm) {
 
 #define PUSH_TIMEOUT_NS 2000000000LL
 
+#ifdef IVSHMEM_DOORBELL
+/* Doorbell via QEMU ivshmem-server: IVSHMEM_SOCK=/path/to/socket. We learn the QNX peer's
+ * eventfd from the server and write to it when the QNX worker is sleeping. Without the env
+ * var (or on any error) we silently fall back to pure polling. */
+static int g_db_sock = -1;
+static int g_db_shm_fd = -1;
+static int64_t g_db_my_id = -1;
+static int g_db_peer_fd = -1;
+
+static int db_recv(int sock, int64_t *val, int *fd) {
+    struct iovec iov = { val, sizeof(*val) };
+    char ctl[CMSG_SPACE(sizeof(int))];
+    struct msghdr mh;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = &iov; mh.msg_iovlen = 1;
+    mh.msg_control = ctl; mh.msg_controllen = sizeof(ctl);
+    ssize_t n = recvmsg(sock, &mh, MSG_DONTWAIT);
+    if (n != (ssize_t)sizeof(*val)) return -1;
+    *fd = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c)) {
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
+            memcpy(fd, CMSG_DATA(c), sizeof(int));
+    }
+    return 0;
+}
+
+/* Drain pending server messages; keep the first eventfd that belongs to another peer (QNX). */
+static void db_drain(void) {
+    int64_t id; int fd;
+    while (db_recv(g_db_sock, &id, &fd) == 0) {
+        if (fd < 0) continue;
+        if (id != g_db_my_id && g_db_peer_fd < 0) g_db_peer_fd = fd;
+        else close(fd);
+    }
+}
+
+static int db_connect(const char *path) {
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+    g_db_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (g_db_sock < 0 || connect(g_db_sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) return -1;
+    struct pollfd p = { g_db_sock, POLLIN, 0 };
+    int64_t v; int fd;
+    for (int stage = 0; stage < 2; stage++) { /* 1: protocol version, 2: my id + shm fd */
+        if (poll(&p, 1, 2000) <= 0) return -1;
+        p.revents = 0;
+        if (db_recv(g_db_sock, &v, &fd) != 0) return -1;
+        if (stage == 1) { g_db_my_id = v; g_db_shm_fd = fd; }
+    }
+    return (g_db_shm_fd >= 0) ? 0 : -1;
+}
+
+static void db_ring(void) {
+    if (g_db_sock < 0) return;
+    if (g_db_peer_fd < 0) db_drain();
+    if (g_db_peer_fd >= 0) {
+        uint64_t one = 1;
+        if (write(g_db_peer_fd, &one, sizeof(one)) != (ssize_t)sizeof(one)) { /* best effort */ }
+    }
+}
+#endif
+
 /* Returns 0 on success, -1 if the ring stayed full for 2 s (QNX consumer dead). */
 static int push_l2q(ivshmem_shm_t *shm, const ivshmem_msg_t *m) {
     struct timespec start, now;
@@ -47,6 +117,10 @@ static int push_l2q(ivshmem_shm_t *shm, const ivshmem_msg_t *m) {
     shm->l2q.slots[idx] = *m;
     __sync_synchronize();
     shm->l2q.head = h + 1u;
+#ifdef IVSHMEM_DOORBELL
+    __sync_synchronize(); /* pairs with the consumer's sleeping=1; barrier; re-check */
+    if (shm->qnx_sleeping) db_ring();
+#endif
     return 0;
 }
 
@@ -133,7 +207,17 @@ int main(int argc, char **argv) {
     const char *mode = (argc > 1) ? argv[1] : "demo";
     uint32_t count = (argc > 2) ? (uint32_t)strtoul(argv[2], NULL, 10) : 5u;
 
-    int fd = open(shm_path, O_RDWR);
+    int fd = -1;
+#ifdef IVSHMEM_DOORBELL
+    const char *sock_path = getenv("IVSHMEM_SOCK");
+    if (sock_path && db_connect(sock_path) == 0) {
+        fd = g_db_shm_fd;
+        fprintf(stderr, "[linux_host] doorbell enabled via %s (peer id %lld)\n", sock_path, (long long)g_db_my_id);
+    } else if (sock_path) {
+        fprintf(stderr, "[linux_host] doorbell setup failed; falling back to %s\n", shm_path);
+    }
+#endif
+    if (fd < 0) fd = open(shm_path, O_RDWR);
     if (fd < 0) {
         perror("open(/dev/shm/qnx_ivshmem)");
         return EXIT_FAILURE;
