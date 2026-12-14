@@ -37,7 +37,10 @@ test: build/linux/test_crc build/linux/ivshmem_host
 audit: all
 	bash scripts/audit.sh
 
+stress: all
+	bash scripts/stress.sh
+
 clean:
 	rm -rf build
 
-.PHONY: all audit clean test
+.PHONY: all audit stress clean test

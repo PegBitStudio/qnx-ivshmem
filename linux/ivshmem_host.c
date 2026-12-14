@@ -26,6 +26,18 @@ static int cmp_ll(const void *a, const void *b) {
     return (va > vb) - (va < vb);
 }
 
+#define CAP_JUNK (IVSHMEM_RING_CAP + 1000u)
+
+/* Deterministic, seq-dependent test frame (len 1..47, pseudo-random payload). */
+static void fill_verify_msg(ivshmem_msg_t *m, uint32_t seq) {
+    memset(m, 0, sizeof(*m));
+    m->seq = seq;
+    m->kind = 2;
+    m->len = 1u + (seq % 47u);
+    for (uint32_t j = 0; j < m->len; j++) m->data[j] = (uint8_t)(seq * 31u + j * 7u);
+    m->crc = ivshmem_crc32_lite(m);
+}
+
 static void init_shm(ivshmem_shm_t *shm) {
     memset((void *)&shm->l2q, 0, sizeof(shm->l2q));
     memset((void *)&shm->q2l, 0, sizeof(shm->q2l));
@@ -235,7 +247,7 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     ivshmem_shm_t *shm = (ivshmem_shm_t *)ptr;
-    if (strcmp(mode, "corrupt") != 0 && strcmp(mode, "actuator") != 0) {
+    if (strcmp(mode, "corrupt") != 0 && strcmp(mode, "actuator") != 0 && strcmp(mode, "hostile") != 0) {
         init_shm(shm);
     }
 
@@ -346,6 +358,71 @@ int main(int argc, char **argv) {
             usleep(10000); /* 100 Hz */
         }
         printf("[linux_host] planner streamed %u frames (100 Hz)\n", count);
+    } else if (strcmp(mode, "verify") == 0) {
+        /* Pipelined echo with exact per-message checks (QNX driver must be in mode=echo). */
+        const uint32_t window = 32;
+        uint32_t sent = 0, got = 0, bad = 0;
+        while (got < count) {
+            while (sent < count && sent - got < window) {
+                ivshmem_msg_t m;
+                fill_verify_msg(&m, sent + 1);
+                if (push_l2q(shm, &m) != 0) goto fail;
+                sent++;
+            }
+            ivshmem_msg_t ack, want;
+            if (pop_q2l(shm, &ack, 2000) != 0) {
+                fprintf(stderr, "[linux_host] VERIFY timeout after %u acks\n", got);
+                goto fail;
+            }
+            got++;
+            fill_verify_msg(&want, got);
+            want.kind = 3;
+            want.crc = ivshmem_crc32_lite(&want);
+            if (memcmp(&ack, &want, sizeof(ack)) != 0) {
+                if (bad++ < 5) fprintf(stderr, "[linux_host] VERIFY mismatch at seq=%u (got seq=%u)\n", got, ack.seq);
+            }
+        }
+        printf("[linux_host] VERIFY msgs=%u mismatches=%u\n", count, bad);
+        if (bad) goto fail;
+    } else if (strcmp(mode, "fuzz") == 0) {
+        /* Mix valid frames with single-bit-flipped / oversize-len frames. CRC-32 detects every
+         * single-bit error, so QNX must count exactly `bad` rejects and `good` accepts. */
+        uint32_t rng = 0x12345678u, good = 0, badn = 0;
+        for (uint32_t i = 1; i <= count; i++) {
+            ivshmem_msg_t m;
+            fill_verify_msg(&m, i);
+            m.kind = 1;
+            m.crc = ivshmem_crc32_lite(&m);
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            if ((rng & 3u) == 0) {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                if ((rng & 7u) == 0) {
+                    m.len = IVSHMEM_PAYLOAD_MAX + 1u + (rng >> 8) % 1000u; /* oversize len */
+                } else {
+                    uint32_t bit = (rng >> 3) % (8u * 16u + 8u * m.len); /* header or live payload */
+                    ((uint8_t *)&m)[bit / 8] ^= (uint8_t)(1u << (bit % 8));
+                }
+                badn++;
+            } else {
+                good++;
+            }
+            if (push_l2q(shm, &m) != 0) goto fail;
+        }
+        while (shm->l2q.tail != shm->l2q.head) usleep(50);
+        printf("[linux_host] FUZZ sent=%u good=%u bad=%u\n", count, good, badn);
+    } else if (strcmp(mode, "hostile") == 0) {
+        /* Misbehaving peer: leave head/tail impossibly far apart, then repair them. */
+        uint32_t t = shm->l2q.tail;
+        shm->l2q.head = t - 16u;               /* depth ~ 4 billion */
+        usleep(300000);
+        t = shm->l2q.tail;
+        shm->l2q.head = t + CAP_JUNK;          /* depth just over capacity */
+        usleep(300000);
+        shm->l2q.head = shm->l2q.tail;         /* repair: empty ring */
+        shm->q2l.head = shm->q2l.tail + 0x80000000u; /* corrupt the reverse ring too */
+        usleep(100000);
+        shm->q2l.tail = shm->q2l.head;
+        printf("[linux_host] hostile indices injected and repaired\n");
     } else if (strcmp(mode, "corrupt") == 0) {
         /* Inject a deliberate bad-CRC frame without resetting ring */
         ivshmem_msg_t m;

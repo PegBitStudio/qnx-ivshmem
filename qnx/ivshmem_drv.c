@@ -101,6 +101,11 @@ static void *worker_thread(void *arg) {
         uint32_t h = g_shm->l2q.head;
         uint32_t t = g_shm->l2q.tail;
         __sync_synchronize();
+        if ((uint32_t)(h - t) > IVSHMEM_RING_CAP) { /* corrupt indices from the peer: resync */
+            g_rx_bad_crc++;
+            g_shm->l2q.tail = h;
+            continue;
+        }
         if (h == t) {
 #ifdef IVSHMEM_DOORBELL
             if (g_doorbell && ++idle > SPIN_BEFORE_SLEEP) {
@@ -164,6 +169,11 @@ static int dev_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     uint32_t h = g_shm->l2q.head;
     uint32_t t = g_shm->l2q.tail;
     __sync_synchronize();
+    if ((uint32_t)(h - t) > IVSHMEM_RING_CAP) { /* corrupt indices from the peer: resync */
+        g_rx_bad_crc++;
+        g_shm->l2q.tail = h;
+        return EBADMSG;
+    }
     if (h == t) {
         return EAGAIN;
     }
