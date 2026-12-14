@@ -2,6 +2,9 @@
 #include <fcntl.h>
 #include <pci/pci.h>
 #include <pci/pci_ccode.h>
+#ifdef IVSHMEM_DOORBELL
+#include <pci/cap_msix.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -324,6 +327,10 @@ int main(void) {
         return EXIT_FAILURE;
     }
 
+#ifdef IVSHMEM_DOORBELL
+    /* Capability modules (MSI-X) are loaded by the PCI client library from this directory. */
+    if (getenv("IVSHMEM_MSIX")) setenv("PCI_CAP_MODULE_DIR", "/proc/boot", 0);
+#endif
     g_bdf = pci_device_find(0, IVSHMEM_VENDOR_ID, IVSHMEM_DEVICE_ID, PCI_CCODE_ANY);
     if (g_bdf == PCI_BDF_NONE) {
         fprintf(stderr, "[ivshmem_drv] PCI %04x:%04x not found\n",
@@ -383,11 +390,29 @@ int main(void) {
             break;
         }
     }
+    /* Legacy INTx is not routed on this QNX image (IRQ 0); the device offers MSI-X, so enable it. */
     pci_irq_t irq[1];
     int_t nirq = 1;
-    if (g_regs && pci_device_read_irq(g_pci_hdl, &nirq, irq) == PCI_ERR_OK && nirq >= 1) {
-        g_irq = (int)irq[0];
-        g_doorbell = 1;
+    /* EXPERIMENTAL: on the tested QNX 8.0 x86 image, enabling MSI-X through the PCI capability
+     * module crashes inside pci_device_read_cap(), so this is opt-in via IVSHMEM_MSIX=1. */
+    if (g_regs && getenv("IVSHMEM_MSIX")) {
+        int found = 0;
+        for (uint_t idx = 0; idx < 8; idx++) {
+            pci_capid_t capid;
+            if (pci_device_read_capid(g_bdf, &capid, idx) != PCI_ERR_OK) break;
+            if (capid != CAPID_MSIX) continue;
+            found = 1;
+            pci_cap_t cap;
+            pci_err_t e;
+            if ((e = pci_device_read_cap(g_bdf, &cap, idx)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] read_cap err=%d\n", e); break; }
+            if ((e = cap_msix_set_nirq(g_pci_hdl, cap, 1)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] msix set_nirq err=%d\n", e); break; }
+            if ((e = pci_device_cfg_cap_enable(g_pci_hdl, pci_reqType_e_UNSPECIFIED, cap)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] msix enable err=%d\n", e); break; }
+            if ((e = pci_device_read_irq(g_pci_hdl, &nirq, irq)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] read_irq err=%d\n", e); break; }
+            fprintf(stderr, "[ivshmem_drv] msix nirq=%d irq0=%d\n", (int)nirq, nirq >= 1 ? (int)irq[0] : -1);
+            if (nirq >= 1 && irq[0] > 0) { g_irq = (int)irq[0]; g_doorbell = 1; }
+            break;
+        }
+        if (!found) fprintf(stderr, "[ivshmem_drv] no MSI-X capability found\n");
     }
     fprintf(stderr, "[ivshmem_drv] doorbell %s (irq=%d)\n", g_doorbell ? "ENABLED" : "unavailable, polling", g_irq);
 #endif

@@ -80,6 +80,7 @@ static void db_drain(void) {
     int64_t id; int fd;
     while (db_recv(g_db_sock, &id, &fd) == 0) {
         if (fd < 0) continue;
+        if (id < 0) { close(fd); continue; }
         if (id != g_db_my_id && g_db_peer_fd < 0) g_db_peer_fd = fd;
         else close(fd);
     }
@@ -94,17 +95,26 @@ static int db_connect(const char *path) {
     if (g_db_sock < 0 || connect(g_db_sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) return -1;
     struct pollfd p = { g_db_sock, POLLIN, 0 };
     int64_t v; int fd;
-    for (int stage = 0; stage < 2; stage++) { /* 1: protocol version, 2: my id + shm fd */
+    for (int stage = 0; stage < 3; stage++) { /* version, my id, (-1 + shm fd) */
         if (poll(&p, 1, 2000) <= 0) return -1;
         p.revents = 0;
         if (db_recv(g_db_sock, &v, &fd) != 0) return -1;
-        if (stage == 1) { g_db_my_id = v; g_db_shm_fd = fd; }
+        if (stage == 1) g_db_my_id = v;
+        if (stage == 2) g_db_shm_fd = fd;
     }
-    return (g_db_shm_fd >= 0) ? 0 : -1;
+    if (g_db_shm_fd < 0) return -1;
+    /* The server sends existing peers' eventfds right after the handshake; wait briefly for the
+     * QNX peer's so the very first ring is not lost. If QNX is not connected yet, db_ring() keeps
+     * draining later. */
+    for (int i = 0; i < 20 && g_db_peer_fd < 0; i++) {
+        if (poll(&p, 1, 10) > 0) db_drain();
+    }
+    return 0;
 }
 
 static void db_ring(void) {
     if (g_db_sock < 0) return;
+    if (getenv("IVSHMEM_NORING")) return; /* test knob: prove the QNX side relies on the doorbell */
     if (g_db_peer_fd < 0) db_drain();
     if (g_db_peer_fd >= 0) {
         uint64_t one = 1;

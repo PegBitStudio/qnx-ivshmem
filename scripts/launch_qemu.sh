@@ -17,14 +17,14 @@ if [ "${DOORBELL:-0}" = "1" ]; then
     SRV=$!
     trap 'kill $SRV 2>/dev/null' EXIT
     sleep 0.5
-    echo "Booting QNX 8.0 QEMU with ivshmem-doorbell (INTx, socket $SOCK); run host with IVSHMEM_SOCK=$SOCK"
+    echo "Booting QNX 8.0 QEMU with ivshmem-doorbell (INTx unless guest enables MSI-X, socket $SOCK); run host with IVSHMEM_SOCK=$SOCK"
     qemu-system-x86_64 \
         -enable-kvm -cpu host -m 1024 -smp 2 \
         -drive "file=${DISK_IMG},format=raw,if=ide" \
         -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22" \
         -device virtio-net-pci,netdev=net0 \
         -chardev "socket,path=${SOCK},id=ivs" \
-        -device ivshmem-doorbell,chardev=ivs,vectors=1,msi=off \
+        -device ivshmem-doorbell,chardev=ivs,vectors=1 \
         -nographic
     exit $?
 fi

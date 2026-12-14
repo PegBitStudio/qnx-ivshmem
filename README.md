@@ -73,17 +73,13 @@ make audit
 make test    # host-only CRC/layout unit test (no QNX needed; runs in CI)
 ```
 
-### Optional: doorbell interrupt (experimental)
+### Optional: doorbell interrupt (experimental, not working on QNX yet)
 
-Default builds poll (lowest latency, but the QNX worker spins in `sink`/`echo` mode). With QEMU's `ivshmem-doorbell` device the worker spins briefly, then sleeps until Linux rings a doorbell (INTx, vector 0):
+`make DOORBELL=1` builds an opt-in path for QEMU's `ivshmem-doorbell` device (`DOORBELL=1 bash scripts/launch_qemu.sh`, host run with `IVSHMEM_SOCK=...`; `scripts/ivshmem_server.py` is a minimal stand-in if `ivshmem-server` is not installed).
 
-```bash
-make clean && make DOORBELL=1
-DOORBELL=1 bash scripts/launch_qemu.sh          # starts ivshmem-server + QEMU
-IVSHMEM_SOCK=/tmp/ivshmem_socket ./build/linux/ivshmem_host rtt 10000
-```
-
-The driver prints `doorbell ENABLED` or falls back to polling; the host falls back to `/dev/shm` if the socket is not set. Not yet validated on hardware: compare RTT/blast numbers against the polling build before relying on it.
+Tested on QNX 8.0 x86 / QEMU 8.2:
+- Works: server handshake, eventfd doorbell from Linux, QNX worker sleeping instead of spinning (idle CPU 0% vs ~99% of one core when polling), no message loss.
+- Does **not** work yet: QNX never receives the interrupt. This image does not route legacy INTx (the PCI server reports IRQ 0), and enabling MSI-X via the PCI capability module crashes in `pci_device_read_cap()` (opt-in via `IVSHMEM_MSIX=1`). The worker therefore only wakes on its 100 ms safety timer. Use the default polling build until this is solved.
 
 ## License
 MIT — see [LICENSE](LICENSE).
