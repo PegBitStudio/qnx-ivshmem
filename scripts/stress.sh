@@ -14,7 +14,7 @@ stat_of() { Q "cat /dev/ivshmem0_ctl" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
 start_drv() { Q "slay -f -s KILL ivshmem_drv 2>/dev/null; /tmp/ivshmem_drv </dev/null >/tmp/ivshmem_drv.log 2>&1 &"; sleep 1; }
 
 make >/dev/null || { echo "build failed"; exit 1; }
-Q "slay -f -s KILL ivshmem_drv ivshmem_safety 2>/dev/null || true"
+Q "slay -f -s KILL ivshmem_drv ivshmem_safety 2>/dev/null; sleep 1; rm -f /tmp/ivshmem_drv /tmp/ivshmem_safety" || true
 scp -P "${QNX_PORT}" -i "${QNX_KEY}" -o StrictHostKeyChecking=no \
     build/qnx/ivshmem_drv build/qnx/ivshmem_safety "root@${QNX_IP}:/tmp/" >/dev/null || { echo "deploy failed"; exit 1; }
 start_drv

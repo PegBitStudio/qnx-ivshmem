@@ -64,10 +64,11 @@ static const char *mode_str(drv_mode_t m) {
 
 #ifdef IVSHMEM_DOORBELL
 /* Returns after a doorbell, a timeout, or a signal. Must run on the thread that attached the IRQ. */
+static volatile unsigned long g_irq_wakes = 0, g_timeouts = 0;
 static void doorbell_wait(int iid) {
     uint64_t ns = DOORBELL_WAIT_NS;
     TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_INTR, NULL, &ns, NULL);
-    InterruptWait(0, NULL);
+    if (InterruptWait(0, NULL) == -1) g_timeouts++; else g_irq_wakes++;
     (void)g_regs[IVSHMEM_REG_INTRSTATUS / 4]; /* read-to-clear drops the INTx line */
     InterruptUnmask(g_irq, iid);
 }
@@ -329,7 +330,7 @@ int main(void) {
 
 #ifdef IVSHMEM_DOORBELL
     /* Capability modules (MSI-X) are loaded by the PCI client library from this directory. */
-    if (getenv("IVSHMEM_MSIX")) setenv("PCI_CAP_MODULE_DIR", "/proc/boot", 0);
+    setenv("PCI_CAP_MODULE_DIR", "/proc/boot", 0);
 #endif
     g_bdf = pci_device_find(0, IVSHMEM_VENDOR_ID, IVSHMEM_DEVICE_ID, PCI_CCODE_ANY);
     if (g_bdf == PCI_BDF_NONE) {
@@ -390,23 +391,25 @@ int main(void) {
             break;
         }
     }
-    /* Legacy INTx is not routed on this QNX image (IRQ 0); the device offers MSI-X, so enable it. */
+    /* Legacy INTx is not routed on this QNX image (IRQ 0); the device offers MSI-X, so use that. */
     pci_irq_t irq[1];
     int_t nirq = 1;
-    /* EXPERIMENTAL: on the tested QNX 8.0 x86 image, enabling MSI-X through the PCI capability
-     * module crashes inside pci_device_read_cap(), so this is opt-in via IVSHMEM_MSIX=1. */
-    if (g_regs && getenv("IVSHMEM_MSIX")) {
+    if (g_regs) {
         int found = 0;
         for (uint_t idx = 0; idx < 8; idx++) {
             pci_capid_t capid;
             if (pci_device_read_capid(g_bdf, &capid, idx) != PCI_ERR_OK) break;
             if (capid != CAPID_MSIX) continue;
             found = 1;
-            pci_cap_t cap;
+            pci_cap_t cap = NULL;
             pci_err_t e;
             if ((e = pci_device_read_cap(g_bdf, &cap, idx)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] read_cap err=%d\n", e); break; }
             if ((e = cap_msix_set_nirq(g_pci_hdl, cap, 1)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] msix set_nirq err=%d\n", e); break; }
             if ((e = pci_device_cfg_cap_enable(g_pci_hdl, pci_reqType_e_UNSPECIFIED, cap)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] msix enable err=%d\n", e); break; }
+            /* Enabling leaves the vector masked: unmask the entry (and function; EALREADY is fine). */
+            if ((e = cap_msix_unmask_irq_entry(g_pci_hdl, cap, 0)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] msix unmask entry err=%d\n", e); break; }
+            e = cap_msix_unmask_irq_all(g_pci_hdl, cap);
+            if (e != PCI_ERR_OK && e != PCI_ERR_EALREADY) { fprintf(stderr, "[ivshmem_drv] msix unmask all err=%d\n", e); break; }
             if ((e = pci_device_read_irq(g_pci_hdl, &nirq, irq)) != PCI_ERR_OK) { fprintf(stderr, "[ivshmem_drv] read_irq err=%d\n", e); break; }
             fprintf(stderr, "[ivshmem_drv] msix nirq=%d irq0=%d\n", (int)nirq, nirq >= 1 ? (int)irq[0] : -1);
             if (nirq >= 1 && irq[0] > 0) { g_irq = (int)irq[0]; g_doorbell = 1; }
@@ -486,6 +489,9 @@ int main(void) {
     resmgr_detach(dpp, dev_id, _RESMGR_DETACH_ALL);
     munmap_device_memory(ptr, (size_t)g_bar2_size);
     pci_device_detach(g_pci_hdl);
+#ifdef IVSHMEM_DOORBELL
+    printf("[ivshmem_drv] doorbell wakes: interrupt=%lu timer=%lu\n", g_irq_wakes, g_timeouts);
+#endif
     printf("[ivshmem_drv] clean shutdown\n");
     return EXIT_SUCCESS;
 }
