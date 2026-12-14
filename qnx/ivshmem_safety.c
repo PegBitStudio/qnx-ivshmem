@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,21 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
+    struct sched_param sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = 20;
+    if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
+        perror("sched_setscheduler(SCHED_FIFO, 20)");
+    }
+
+    ivshmem_stats_t st;
+    if (devctl(fd, DCMD_IVSHMEM_GET_STATS, &st, sizeof(st), NULL) == 0) {
+        printf("[qnx_safety] devctl BAR2=0x%llx (%llu KB) SCHED_FIFO prio=%d\n",
+               (unsigned long long)st.bar2_addr,
+               (unsigned long long)(st.bar2_size / 1024),
+               sp.sched_priority);
+    }
+
     struct timespec start_ts, last_rx_ts, now_ts;
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
     last_rx_ts = start_ts;
@@ -76,6 +92,7 @@ int main(int argc, char **argv) {
         ssize_t n = read(fd, &msg, sizeof(msg));
         if (n == (ssize_t)sizeof(msg)) {
             int dist = 0, v_cms = 0;
+            msg.data[IVSHMEM_PAYLOAD_MAX - 1] = '\0';
             if (msg.kind == 4 &&
                 sscanf((const char *)msg.data, "dist=%d;v_cms=%d", &dist, &v_cms) == 2 &&
                 dist >= 50 && v_cms >= 0 && v_cms <= 300) {

@@ -156,6 +156,29 @@ static int dev_io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
     return EOK;
 }
 
+static int dev_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb) {
+    int status = iofunc_devctl_default(ctp, msg, ocb);
+    if (status != _RESMGR_DEFAULT) {
+        return status;
+    }
+    if ((unsigned)msg->i.dcmd == DCMD_IVSHMEM_GET_STATS) {
+        ivshmem_stats_t *st = (ivshmem_stats_t *)_DEVCTL_DATA(msg->o);
+        memset(st, 0, sizeof(*st));
+        st->bdf = g_bdf;
+        st->bar2_addr = g_bar2_addr;
+        st->bar2_size = g_bar2_size;
+        st->l2q_depth = (g_shm && g_shm->magic == IVSHMEM_MAGIC) ? (g_shm->l2q.head - g_shm->l2q.tail) : 0;
+        st->q2l_depth = (g_shm && g_shm->magic == IVSHMEM_MAGIC) ? (g_shm->q2l.head - g_shm->q2l.tail) : 0;
+        st->rx_ok = g_rx_ok;
+        st->rx_bad_crc = g_rx_bad_crc;
+        st->tx_ok = g_tx_ok;
+        memset(&msg->o, 0, sizeof(msg->o));
+        msg->o.nbytes = sizeof(*st);
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(*st));
+    }
+    return ENOSYS;
+}
+
 /* --- /dev/ivshmem0_ctl handlers --- */
 
 static int ctl_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
@@ -295,6 +318,7 @@ int main(void) {
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &dev_conn, _RESMGR_IO_NFUNCS, &dev_io);
     dev_io.read = dev_io_read;
     dev_io.write = dev_io_write;
+    dev_io.devctl = dev_io_devctl;
     iofunc_attr_init(&dev_attr, S_IFCHR | 0666, 0, 0);
 
     int dev_id = resmgr_attach(dpp, &rattr, IVSHMEM_DEV_PATH, _FTYPE_ANY, 0,

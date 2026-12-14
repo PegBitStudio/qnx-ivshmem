@@ -49,4 +49,21 @@ static inline uint32_t ivshmem_crc32_lite(const ivshmem_msg_t *m) {
     return h;
 }
 
+typedef struct {
+    uint32_t bdf;
+    uint32_t l2q_depth;
+    uint32_t q2l_depth;
+    uint32_t _pad;
+    uint64_t bar2_addr;
+    uint64_t bar2_size;
+    uint64_t rx_ok;
+    uint64_t rx_bad_crc;
+    uint64_t tx_ok;
+} ivshmem_stats_t;
+
+#ifdef __QNX__
+#include <devctl.h>
+#define DCMD_IVSHMEM_GET_STATS __DIOF(_DCMD_MISC, 1, ivshmem_stats_t)
+#endif
+
 #endif /* IVSHMEM_RING_H */

@@ -1,31 +1,52 @@
-# Codelab: Building a QNX 8.0 PCI Shared-Memory Driver (`ivshmem`) for Linux ↔ QNX Communication
+# Codelab: Mixed-Criticality Linux ↔ QNX 8.0 PCI Shared-Memory Driver & Safety Supervisor
 
-**Target OS:** QNX OS 8.0.0 (`x86_64` QEMU)  
-**What you'll learn:** How to enumerate a PCI device in QNX 8.0 (`libpci`), why `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)` is required for `pci_device_read_ba()`, how to map PCI BAR2 physical memory with `mmap_device_memory()`, and how to expose lock-free Linux↔QNX ring buffers as `/dev/ivshmem0`.
+**Target OS:** QNX OS 8.0.0 (`x86_64` QEMU/KVM)  
+**Time:** ~15 minutes  
+**What you'll learn:**
+1. How to enumerate QEMU's `ivshmem-plain` PCI device (`0x1af4:0x1110`) in QNX 8.0 using `libpci`—including why `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)` is required before `pci_device_read_ba()`.
+2. How to map PCI `BAR2` physical RAM with `mmap_device_memory()` and expose lock-free SPSC ring buffers via `/dev/ivshmem0` (`read`, `write`, and `devctl`).
+3. How to isolate a real-time QNX `SCHED_FIFO` safety supervisor (`ivshmem_safety`) from a freezing (`SIGSTOP`) or corrupting Linux planner over shared memory.
 
 ---
 
-## 1. Why `ivshmem` Matters for QNX
-Modern automotive and robotics systems run **mixed-criticality** stacks: Linux handles high-throughput AI/perception, while QNX handles deterministic real-time control. Passing telemetry over TCP/IP adds serialization and network stack overhead. With QEMU's `ivshmem-plain` PCI device (`0x1af4:0x1110`), Linux and QNX share a contiguous region of physical RAM.
+## 1. Why `ivshmem` + Mixed-Criticality Isolation Matters
+
+Modern robotics and automotive systems pair a **Linux** domain (high-throughput AI/planning) with a **QNX** real-time domain (safety supervision, actuation). Passing telemetry over virtualized TCP/IP adds serialization and network-stack overhead. With QEMU's `ivshmem-plain` PCI device, Linux (`/dev/shm/qnx_ivshmem`) and QNX (`BAR2`) share a contiguous 1 MB region of physical RAM.
+
+Crucially, because QNX runs in its own OS domain:
+- If Linux **freezes** (`kill -STOP`), QNX's `SCHED_FIFO` supervisor detects the missed shared-memory heartbeat within `25 ms` and autonomously latches `SAFE_STOP (v=0)`.
+- If Linux writes a **corrupt CRC**, `ivshmem_drv` returns `EBADMSG` and `ivshmem_safety` rejects it without crashing.
 
 ---
 
-## 2. QNX 8.0 PCI Enumeration & BAR2 Mapping
+## 2. QNX 8.0 PCI Enumeration & BAR2 Mapping (`qnx/ivshmem_drv.c`)
 
-In `qnx/ivshmem_drv.c`:
-1. Request I/O privilege for `pci_hw` config-space access: `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)`.
-2. Find the device: `pci_device_find(0, 0x1af4, 0x1110, PCI_CCODE_ANY)`.
-3. Attach as exclusive owner: `pci_device_attach(bdf, pci_attachFlags_EXCLUSIVE_OWNER, &err)`.
-4. Read BARs: `pci_device_read_ba(hdl, &nba, ba, pci_reqType_e_UNSPECIFIED)` → locates BAR2 (`1 MB`).
-5. Map BAR2 into virtual memory: `mmap_device_memory(NULL, bar2_size, PROT_READ | PROT_WRITE, MAP_SHARED, bar2_addr)`.
+```c
+ThreadCtl(_NTO_TCTL_IO_PRIV, 0); /* Required for x86 PCI config-space access */
+g_bdf = pci_device_find(0, IVSHMEM_VENDOR_ID, IVSHMEM_DEVICE_ID, PCI_CCODE_ANY);
+g_pci_hdl = pci_device_attach(g_bdf, pci_attachFlags_EXCLUSIVE_OWNER, &perr);
+pci_device_read_ba(g_pci_hdl, &nba, ba, pci_reqType_e_UNSPECIFIED);
+```
+
+Once `BAR2` (`1 MB` at `0xfe000000`) is located, `ivshmem_drv` maps it via `mmap_device_memory()` and registers:
+- `/dev/ivshmem0`: POSIX `read()`, `write()`, and `devctl(DCMD_IVSHMEM_GET_STATS)`
+- `/dev/ivshmem0_ctl`: live stats & mode switch (`resmgr`, `sink`, `echo`)
 
 ---
 
 ## 3. Running the Lab & Audit
 
 ```bash
+# 1. Boot QNX 8.0 QEMU with ivshmem-plain (if not already running)
+bash scripts/launch_qemu.sh
+
+# 2. Build QNX (qcc) and Linux (gcc) binaries
 source ~/qnx800/qnxsdp-env.sh
 make
-bash scripts/run_demo.sh   # POSIX /dev/ivshmem0 echo + 100k blast + 10k RTT
-make audit                 # Automated 16+ check verification + tracelogger proof
+
+# 3. Run the mixed-criticality demo + throughput/RTT scorecard
+bash scripts/run_demo.sh
+
+# 4. Run the full 30+ check automated audit (including tracelogger)
+make audit
 ```

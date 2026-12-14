@@ -22,6 +22,8 @@ grep -q "pci_device_find" qnx/ivshmem_drv.c && pass "Uses QNX pci_device_find()"
 grep -q "pci_device_read_ba" qnx/ivshmem_drv.c && pass "Uses QNX pci_device_read_ba()" || fail "Missing pci_device_read_ba"
 grep -q "mmap_device_memory" qnx/ivshmem_drv.c && pass "Uses QNX mmap_device_memory()" || fail "Missing mmap_device_memory"
 grep -q "resmgr_attach" qnx/ivshmem_drv.c && pass "Exposes /dev/ivshmem0 via resmgr_attach()" || fail "Missing resmgr_attach"
+grep -q "DCMD_IVSHMEM_GET_STATS" qnx/ivshmem_drv.c && pass "Implements io_devctl(DCMD_IVSHMEM_GET_STATS)" || fail "Missing io_devctl"
+grep -q "SCHED_FIFO" qnx/ivshmem_safety.c && pass "Runs safety supervisor at SCHED_FIFO" || fail "Missing SCHED_FIFO"
 grep -q "ivshmem_crc32_lite" qnx/ivshmem_drv.c && pass "Verifies ring message CRC" || fail "Missing CRC verification"
 
 echo "=== 3. Clean Cross-Compile (QNX 8.0 + Linux Host) ==="
@@ -82,6 +84,7 @@ wait "$PLANNER_PID" || true
 sleep 0.6
 SAFETY_LOG=$(ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/audit_safety.log")
 echo "$SAFETY_LOG"
+echo "$SAFETY_LOG" | grep -q "devctl BAR2=" && pass "Safety supervisor verified BAR2 via io_devctl()" || fail "devctl check failed"
 echo "$SAFETY_LOG" | grep -q "LINUX_HEARTBEAT_TIMEOUT" && pass "QNX detected Linux SIGSTOP heartbeat timeout" || fail "Heartbeat timeout detection failed"
 echo "$SAFETY_LOG" | grep -q "REJECT_BAD_CRC" && pass "QNX rejected corrupt CRC frame" || fail "Corrupt CRC rejection failed"
 echo "$SAFETY_LOG" | grep -q "RECOVERED" && pass "QNX recovered to CRUISE after Linux SIGCONT" || fail "Recovery check failed"
