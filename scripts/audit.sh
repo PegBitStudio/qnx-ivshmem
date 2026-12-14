@@ -3,7 +3,8 @@ set -euo pipefail
 
 QNX_IP="${QNX_IP:-127.0.0.1}"
 QNX_PORT="${QNX_PORT:-2222}"
-QNX_KEY="${QNX_KEY:-/root/.ssh/id_ed25519}"
+QNX_KEY="${QNX_KEY:-$HOME/.ssh/id_ed25519}"
+QNX_BDF="${QNX_BDF:-0x20}"
 SSH_OPTS="-p ${QNX_PORT} -i ${QNX_KEY} -o StrictHostKeyChecking=no -o ConnectTimeout=5"
 
 PASS=0
@@ -45,7 +46,7 @@ ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_drv </dev/null >/tmp/ivshmem_drv.lo
 sleep 1
 
 CTL_OUT=$(ssh $SSH_OPTS "root@${QNX_IP}" "cat /dev/ivshmem0_ctl")
-echo "$CTL_OUT" | grep -q "bdf=0x20" && pass "Driver enumerated ivshmem PCI device (bdf=0x20)" || fail "PCI enumeration check failed: $CTL_OUT"
+echo "$CTL_OUT" | grep -q "bdf=${QNX_BDF}" && pass "Driver enumerated ivshmem PCI device (bdf=${QNX_BDF})" || fail "PCI enumeration check failed: $CTL_OUT"
 echo "$CTL_OUT" | grep -q "size=0x100000" && pass "Driver mapped 1 MB BAR2 shared memory" || fail "BAR2 size check failed: $CTL_OUT"
 
 echo "--- Test A: POSIX /dev/ivshmem0 Resource Manager bidirectional echo (5 msgs) ---"
@@ -73,6 +74,8 @@ echo "--- Test D: Mixed-Criticality Fault Isolation (Linux SIGSTOP + Bad CRC -> 
 ssh $SSH_OPTS "root@${QNX_IP}" "echo mode=resmgr > /dev/ivshmem0_ctl"
 ./build/linux/ivshmem_host planner 80 </dev/null >/tmp/audit_planner.log 2>&1 &
 PLANNER_PID=$!
+./build/linux/ivshmem_host actuator 1800 </dev/null >/tmp/audit_actuator.log 2>&1 &
+ACTUATOR_PID=$!
 ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_safety 1400 </dev/null >/tmp/audit_safety.log 2>&1 &"
 sleep 0.25
 kill -STOP "$PLANNER_PID"
@@ -81,13 +84,18 @@ kill -CONT "$PLANNER_PID"
 sleep 0.25
 ./build/linux/ivshmem_host corrupt >/dev/null
 wait "$PLANNER_PID" || true
+wait "$ACTUATOR_PID" || fail "Simulated controller rejected a QNX safety command"
 sleep 0.6
 SAFETY_LOG=$(ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/audit_safety.log")
+ACTUATOR_LOG=$(cat /tmp/audit_actuator.log)
 echo "$SAFETY_LOG"
+echo "$ACTUATOR_LOG"
 echo "$SAFETY_LOG" | grep -q "devctl BAR2=" && pass "Safety supervisor verified BAR2 via io_devctl()" || fail "devctl check failed"
 echo "$SAFETY_LOG" | grep -q "LINUX_HEARTBEAT_TIMEOUT" && pass "QNX detected Linux SIGSTOP heartbeat timeout" || fail "Heartbeat timeout detection failed"
 echo "$SAFETY_LOG" | grep -q "REJECT_BAD_CRC" && pass "QNX rejected corrupt CRC frame" || fail "Corrupt CRC rejection failed"
 echo "$SAFETY_LOG" | grep -q "RECOVERED" && pass "QNX recovered to CRUISE after Linux SIGCONT" || fail "Recovery check failed"
+echo "$ACTUATOR_LOG" | grep -q "applied state=SAFE_STOP v_cms=0" && pass "Separate simulated controller applied zero-speed SAFE_STOP" || fail "Controller did not apply SAFE_STOP output"
+echo "$ACTUATOR_LOG" | grep -q "applied state=CRUISE v_cms=150" && pass "Separate simulated controller observed CRUISE recovery" || fail "Controller did not observe CRUISE recovery"
 
 echo "--- Test E: QNX 8.0 tracelogger kernel trace capture ---"
 ssh $SSH_OPTS "root@${QNX_IP}" "echo mode=resmgr > /dev/ivshmem0_ctl && tracelogger -n 1 -f /tmp/ivshmem_audit.kev && (slay -f ivshmem_drv || true)"

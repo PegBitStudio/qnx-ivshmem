@@ -102,6 +102,8 @@ static int dev_io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     size_t nbytes = _IO_READ_GET_NBYTES(msg);
     if (nbytes < sizeof(ivshmem_msg_t)) return EINVAL;
 
+    /* Rings are SPSC: only one QNX-side consumer of l2q at a time. */
+    if (g_mode != DRV_MODE_RESMGR) return EBUSY;
     if (g_shm == NULL || g_shm->magic != IVSHMEM_MAGIC) return EAGAIN;
 
     uint32_t h = g_shm->l2q.head;
@@ -134,17 +136,22 @@ static int dev_io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
     size_t nbytes = _IO_WRITE_GET_NBYTES(msg);
     if (nbytes != sizeof(ivshmem_msg_t)) return EINVAL;
 
+    /* Echo mode owns the q2l producer side; a second producer would corrupt the ring. */
+    if (g_mode != DRV_MODE_RESMGR) return EBUSY;
     if (g_shm == NULL || g_shm->magic != IVSHMEM_MAGIC) return EAGAIN;
 
     ivshmem_msg_t pkt;
     ssize_t r = resmgr_msgread(ctp, &pkt, sizeof(pkt), sizeof(msg->i));
     if (r != (ssize_t)sizeof(pkt)) return EIO;
+    if (pkt.len > IVSHMEM_PAYLOAD_MAX) return EINVAL;
 
-    if ((g_shm->q2l.head - g_shm->q2l.tail) >= IVSHMEM_RING_CAP) {
+    uint32_t h = g_shm->q2l.head;
+    uint32_t qt = g_shm->q2l.tail;
+    __sync_synchronize();
+    if ((h - qt) >= IVSHMEM_RING_CAP) {
         return EAGAIN;
     }
 
-    uint32_t h = g_shm->q2l.head;
     uint32_t idx = h & (IVSHMEM_RING_CAP - 1u);
     pkt.crc = ivshmem_crc32_lite(&pkt);
     g_shm->q2l.slots[idx] = pkt;

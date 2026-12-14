@@ -23,6 +23,8 @@ ssh $SSH_OPTS "root@${QNX_IP}" "cat /dev/ivshmem0_ctl"
 echo "=== 4. Mixed-Criticality Demo: Linux Freeze (SIGSTOP) + Bad CRC -> QNX SAFE_STOP ==="
 ./build/linux/ivshmem_host planner 120 </dev/null >/tmp/planner.log 2>&1 &
 PLANNER_PID=$!
+./build/linux/ivshmem_host actuator 2500 </dev/null >/tmp/actuator_sim.log 2>&1 &
+ACTUATOR_PID=$!
 ssh $SSH_OPTS "root@${QNX_IP}" "/tmp/ivshmem_safety 1800 </dev/null >/tmp/qnx_safety.log 2>&1 &"
 sleep 0.35
 echo "-> Freezing Linux planner with SIGSTOP for 250ms..."
@@ -34,8 +36,10 @@ sleep 0.35
 echo "-> Injecting 1 corrupt-CRC frame from Linux..."
 ./build/linux/ivshmem_host corrupt
 wait "$PLANNER_PID" || true
+wait "$ACTUATOR_PID" || true
 sleep 0.8
 ssh $SSH_OPTS "root@${QNX_IP}" "cat /tmp/qnx_safety.log"
+cat /tmp/actuator_sim.log
 
 echo "=== 5. Zero-Copy Throughput Stress Test (100,000 msgs Linux -> QNX) ==="
 ssh $SSH_OPTS "root@${QNX_IP}" "echo reset_stats > /dev/ivshmem0_ctl && echo mode=sink > /dev/ivshmem0_ctl"

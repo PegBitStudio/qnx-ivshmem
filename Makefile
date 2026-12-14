@@ -26,10 +26,16 @@ build/qnx/ivshmem_safety: qnx/ivshmem_safety.c include/ivshmem_ring.h | build/qn
 build/linux/ivshmem_host: linux/ivshmem_host.c include/ivshmem_ring.h | build/linux
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
 
+build/linux/test_crc: tests/test_crc.c include/ivshmem_ring.h | build/linux
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ $<
+
+test: build/linux/test_crc build/linux/ivshmem_host
+	./build/linux/test_crc
+
 audit: all
 	bash scripts/audit.sh
 
 clean:
 	rm -rf build
 
-.PHONY: all audit clean
+.PHONY: all audit clean test

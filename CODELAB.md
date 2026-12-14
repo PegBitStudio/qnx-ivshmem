@@ -47,6 +47,6 @@ make
 # 3. Run the mixed-criticality demo + throughput/RTT scorecard
 bash scripts/run_demo.sh
 
-# 4. Run the 32-check automated audit (including tracelogger)
+# 4. Run the 34-check automated audit (including controller output and tracelogger)
 make audit
 ```

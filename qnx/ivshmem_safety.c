@@ -12,6 +12,8 @@
 
 #define WATCHDOG_TIMEOUT_MS 25
 #define LOOP_PERIOD_US      5000
+#define STARTUP_GRACE_MS    500  /* no frame this long after start -> SAFE_STOP */
+#define RECOVERY_FRAMES     3    /* consecutive valid frames needed to leave SAFE_STOP */
 
 typedef enum {
     STATE_INIT = 0,
@@ -85,8 +87,9 @@ int main(int argc, char **argv) {
     last_rx_ts = start_ts;
 
     safety_state_t state = STATE_INIT;
-    unsigned long frames_ok = 0, bad_crc = 0, safe_stops = 0, recoveries = 0;
+    unsigned long malformed = 0, frames_ok = 0, bad_crc = 0, safe_stops = 0, recoveries = 0;
     uint32_t last_seq = 0;
+    unsigned int good_streak = 0;
 
     printf("[qnx_safety] supervising %s (watchdog=%dms)\n",
            IVSHMEM_DEV_PATH, WATCHDOG_TIMEOUT_MS);
@@ -102,13 +105,20 @@ int main(int argc, char **argv) {
         ssize_t n = read(fd, &msg, sizeof(msg));
         if (n == (ssize_t)sizeof(msg)) {
             int dist = 0, v_cms = 0;
-            msg.data[IVSHMEM_PAYLOAD_MAX - 1] = '\0';
+            /* CRC already validated len <= IVSHMEM_PAYLOAD_MAX; terminate at len, not at the end. */
+            char text[IVSHMEM_PAYLOAD_MAX + 1];
+            uint32_t tl = (msg.len <= IVSHMEM_PAYLOAD_MAX) ? msg.len : IVSHMEM_PAYLOAD_MAX;
+            memcpy(text, msg.data, tl);
+            text[tl] = '\0';
             if (msg.kind == 4 &&
-                sscanf((const char *)msg.data, "dist=%d;v_cms=%d", &dist, &v_cms) == 2 &&
+                sscanf(text, "dist=%d;v_cms=%d", &dist, &v_cms) == 2 &&
                 dist >= 50 && v_cms >= 0 && v_cms <= 300) {
                 frames_ok++;
                 last_seq = msg.seq;
                 last_rx_ts = now_ts;
+                if (state == STATE_SAFE_STOP && ++good_streak < RECOVERY_FRAMES) {
+                    goto next_iter; /* debounce: stay in SAFE_STOP */
+                }
                 if (state == STATE_SAFE_STOP) {
                     recoveries++;
                     printf("[%5ldms] [qnx_safety] RECOVERED seq=%u dist=%dcm v=%dcms -> CRUISE\n",
@@ -120,10 +130,14 @@ int main(int argc, char **argv) {
                     fflush(stdout);
                 }
                 state = STATE_CRUISE;
+                good_streak = 0;
                 send_ack(fd, msg.seq, "CRUISE", v_cms);
+            } else {
+                malformed++;
             }
         } else if (n < 0 && errno == EBADMSG) {
             bad_crc++;
+            good_streak = 0;
             if (state != STATE_SAFE_STOP) {
                 safe_stops++;
                 state = STATE_SAFE_STOP;
@@ -134,11 +148,22 @@ int main(int argc, char **argv) {
             send_ack(fd, last_seq, "SAFE_STOP", 0);
         }
 
+        if (state == STATE_INIT && ms_diff(&start_ts, &now_ts) > STARTUP_GRACE_MS) {
+            safe_stops++;
+            state = STATE_SAFE_STOP;
+            good_streak = 0;
+            printf("[%5ldms] [qnx_safety] NO_LINUX_HEARTBEAT at startup (> %dms) -> SAFE_STOP (v=0)\n",
+                   ms_diff(&start_ts, &now_ts), STARTUP_GRACE_MS);
+            fflush(stdout);
+            send_ack(fd, last_seq, "SAFE_STOP", 0);
+        }
+
         if (state == STATE_CRUISE) {
             long age = ms_diff(&last_rx_ts, &now_ts);
             if (age > WATCHDOG_TIMEOUT_MS) {
                 safe_stops++;
                 state = STATE_SAFE_STOP;
+                good_streak = 0;
                 printf("[%5ldms] [qnx_safety] LINUX_HEARTBEAT_TIMEOUT (%ldms > %dms) -> SAFE_STOP (v=0)\n",
                        ms_diff(&start_ts, &now_ts), age, WATCHDOG_TIMEOUT_MS);
                 fflush(stdout);
@@ -146,11 +171,12 @@ int main(int argc, char **argv) {
             }
         }
 
+next_iter:
         usleep(LOOP_PERIOD_US);
     }
 
     close(fd);
-    printf("[qnx_safety] summary: frames_ok=%lu bad_crc=%lu safe_stops=%lu recoveries=%lu\n",
-           frames_ok, bad_crc, safe_stops, recoveries);
+    printf("[qnx_safety] summary: frames_ok=%lu bad_crc=%lu malformed=%lu safe_stops=%lu recoveries=%lu\n",
+           frames_ok, bad_crc, malformed, safe_stops, recoveries);
     return EXIT_SUCCESS;
 }
