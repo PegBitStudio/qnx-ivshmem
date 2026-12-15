@@ -60,7 +60,7 @@ echo "==========================================================================
 echo " qnx-ivshmem DEMO SCORECARD (QNX OS 8.0.0 x86_64 QEMU/KVM)"
 echo "=========================================================================="
 echo " PCI Device     : 0x1af4:0x1110 (ivshmem-plain, BAR2=1MB @ 0xfe000000)"
-echo " Fault Isolation: Linux SIGSTOP -> QNX SAFE_STOP (<30ms) -> SIGCONT RECOVER"
+echo " Fault Isolation: Linux SIGSTOP -> QNX SAFE_STOP (~30ms vs 25ms threshold) -> SIGCONT RECOVER"
 echo " Integrity      : Corrupt CRC rejected (EBADMSG -> SAFE_STOP)"
 echo " Throughput     : ${BLAST_OUT}"
 echo " Round-Trip RTT : ${RTT_OUT}"
