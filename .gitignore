@@ -2,5 +2,10 @@ build/
 *.o
 *.log
 *.kev
+*.mp3
+*.mp4
 .DS_Store
+.env
+screenshots/
 SUBMISSION_DRAFT.md
+VOICEOVER_SCRIPT.md
