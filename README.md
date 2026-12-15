@@ -4,6 +4,8 @@
 
 When the simulated Linux planner process freezes (`SIGSTOP`) or writes a corrupt CRC into shared memory, the QNX 8.0 supervisor sends a `SAFE_STOP (v=0)` command to a separate Linux-side simulated controller. The watchdog threshold is `25 ms`; QEMU/KVM runs observed trips at `29–31 ms`, including the supervisor's 5 ms polling interval and scheduling. Recovery requires 3 consecutive valid planner frames, and the supervisor also stops if no Linux frame arrives within 500 ms of start-up. This is a prototype demonstration, not a hardware safety guarantee or a physical actuator controller.
 
+> **Demo video (2:49, recorded run on QNX 8.0 under QEMU):** https://youtu.be/gotyZuQQ_Lw
+>
 > **Tutorial:** See [CODELAB.md](CODELAB.md) for how QNX 8.0 PCI BAR2 discovery (`pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_PRIV, 0)`, `mmap_device_memory()`, and mixed-criticality fault isolation work.
 
 ---
